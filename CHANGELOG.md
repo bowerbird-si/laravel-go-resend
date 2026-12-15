@@ -6,12 +6,15 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
 ### Added
 
 - Framework-free Resend API client with typed email and batch sends, resource services, pagination, contact imports, and classified errors.
 - Laravel for Go integration with typed configuration, a Resend mail transport, idempotency keys, attachments, and validated delivery IDs.
 - Svix webhook signature verification and typed Laravel events for known Resend webhook payloads.
 - Credential redaction, redirect blocking, header validation, and byte limits for responses, attachments, multipart uploads, and webhook bodies.
+- Full PHP parity verified against 234 shared fixtures from `resend/resend-php` v1.20.0 and `resend/resend-laravel` v1.7.0 (43 covered, 1 diverged).
 
 ### Differences from PHP
 
