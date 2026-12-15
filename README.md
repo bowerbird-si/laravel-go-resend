@@ -87,7 +87,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-resend/blob/main/docs
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-39 tests · 234 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
+40 tests · 234 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
