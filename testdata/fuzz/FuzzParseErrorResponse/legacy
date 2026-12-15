@@ -1,0 +1,4 @@
+go test fuzz v1
+int(422)
+string("application/json")
+[]byte("{\"error\":{\"type\":\"validation_error\",\"code\":422,\"message\":\"example-secret-value\"}}")

@@ -1,4 +1,6 @@
-// Package resend is a Go port of resend/resend-php: and resend/resend-laravel: Resend API client, Laravel for Go mail transport, and verified webhooks. Community package, not affiliated with Laravel.
+// Package resend provides a Go client for the Resend API and verifies
+// Resend webhook signatures. PHP equivalent: resend/resend-php v1.20.0.
 //
-// Upstream: https://github.com/resend/resend-php
+// Use New or NewFromEnv to construct a client, then call a service such as
+// client.Emails.Send. Use NewWebhookVerifier to verify raw webhook payloads.
 package resend

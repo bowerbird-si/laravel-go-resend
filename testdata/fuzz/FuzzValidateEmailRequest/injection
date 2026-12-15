@@ -1,0 +1,8 @@
+go test fuzz v1
+string("recipient@example.test\r\n")
+string("X-Example:")
+string("Example\x00")
+string("../sample.txt")
+string("YQ==\n")
+string("text/plain")
+string("http://example.test")

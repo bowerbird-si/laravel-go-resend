@@ -1,0 +1,6 @@
+go test fuzz v1
+string("whsec_ZXhhbXBsZS1zaWduaW5n")
+string("example-delivery")
+string("1700000000")
+string("v0,ignored v1 v1,qEatqVgRAaM8NhHpfB9YGnuOG1nKR4JGJFuR/br0Ro4=")
+[]byte("{\"type\":\"email.sent\"}")
