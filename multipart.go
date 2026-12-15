@@ -46,8 +46,11 @@ func (p multipartPayload) write(buffer *bytes.Buffer, budget int64, key string) 
 				return "", err
 			}
 		default:
-			field, err := multipartField(value)
+			field, err := multipartField(value, limited.remaining)
 			if err != nil {
+				if errors.Is(err, ErrAttachmentTooLarge) {
+					return "", ErrAttachmentTooLarge
+				}
 				return "", fmt.Errorf("%w: cannot encode multipart field: %s", ErrInvalidArgument, scrub(err.Error(), key))
 			}
 			if int64(len(field)) > limited.remaining {
@@ -64,14 +67,67 @@ func (p multipartPayload) write(buffer *bytes.Buffer, budget int64, key string) 
 	return writer.FormDataContentType(), nil
 }
 
-func multipartField(value any) (string, error) {
-	switch reflect.ValueOf(value).Kind() {
+func multipartField(value any, remaining int64) (string, error) {
+	rv := reflect.ValueOf(value)
+	switch rv.Kind() {
 	case reflect.Map, reflect.Slice, reflect.Array, reflect.Struct:
-		body, err := json.Marshal(value)
-		return string(body), err
+		// Bound structured field size before json.Marshal allocates its output.
+		limit := remaining
+		if err := consumeMultipartJSON(&limit, rv, 0); err != nil {
+			return "", err
+		}
+		var buf bytes.Buffer
+		lb := limitedBuffer{buffer: &buf, remaining: remaining}
+		enc := json.NewEncoder(&lb)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(value); err != nil {
+			return "", err
+		}
+		return string(bytes.TrimSuffix(buf.Bytes(), []byte("\n"))), nil
 	default:
+		if s, ok := value.(string); ok {
+			if int64(len(s)) > remaining {
+				return "", ErrAttachmentTooLarge
+			}
+			return s, nil
+		}
 		return phpScalar(value), nil
 	}
+}
+
+func consumeMultipartJSON(budget *int64, value reflect.Value, depth int) error {
+	if depth > 64 {
+		return ErrInvalidArgument
+	}
+	for value.Kind() == reflect.Interface || value.Kind() == reflect.Pointer {
+		if value.IsNil() {
+			if !consumeBytes(budget, 4) {
+				return ErrAttachmentTooLarge
+			}
+			return nil
+		}
+		value = value.Elem()
+	}
+	if value.Kind() == reflect.Struct {
+		if !consumeBytes(budget, 2) {
+			return ErrAttachmentTooLarge
+		}
+		t := value.Type()
+		for i := 0; i < value.NumField(); i++ {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			if !consumeBytes(budget, int64(len(f.Name))+4) {
+				return ErrAttachmentTooLarge
+			}
+			if err := consumeMultipartJSON(budget, value.Field(i), depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return consumeJSONValue(budget, value, depth)
 }
 
 type limitedBuffer struct {

@@ -2,6 +2,7 @@ package resend
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -54,4 +55,19 @@ func TestCollectionRejectsAmbiguousDataAndInvalidCredentials(t *testing.T) {
 		}
 		assertScrubbed(t, err.Error(), "example-issued", "12345")
 	}
+
+	var nestedKeys Collection[**APIKey]
+	if err := json.Unmarshal([]byte(`{"data":[{"id":"k1","token":"example-nested-token"},null]}`), &nestedKeys); err != nil {
+		t.Fatalf("nested pointer APIKey collection: %v", err)
+	}
+	assertScrubbed(t, fmt.Sprintf("%v %#v", nestedKeys.Raw, nestedKeys.Raw), "example-nested-token")
+	if len(nestedKeys.Data) != 2 || nestedKeys.Data[0] == nil || *nestedKeys.Data[0] == nil || (*nestedKeys.Data[0]).Token() != "example-nested-token" {
+		t.Fatalf("nested APIKey data: %#v", nestedKeys.Data)
+	}
+
+	var nestedWebhooks Collection[**Webhook]
+	if err := json.Unmarshal([]byte(`{"data":[{"id":"w1","signing_secret":"whsec_nested_secret"}]}`), &nestedWebhooks); err != nil {
+		t.Fatalf("nested pointer Webhook collection: %v", err)
+	}
+	assertScrubbed(t, fmt.Sprintf("%v %#v", nestedWebhooks.Raw, nestedWebhooks.Raw), "whsec_nested_secret")
 }

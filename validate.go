@@ -296,8 +296,8 @@ func prepareAttachmentValue(value any, budget *attachmentBudget) (any, error) {
 		if int64(len(raw)) > budget.wire {
 			return nil, ErrAttachmentTooLarge
 		}
-		// Check the exact input before accepting it as a JSON list.
-		if !json.Valid(raw) || decodeJSON(raw, &value) != nil {
+		// Check exact UTF-8 and JSON syntax before decoding so invalid UTF-8 is never replaced.
+		if !utf8.Valid(raw) || !json.Valid(raw) || decodeJSON(raw, &value) != nil {
 			return nil, ErrInvalidAttachment
 		}
 	}
@@ -364,6 +364,9 @@ func consumeJSONValue(budget *int64, value reflect.Value, depth int) error {
 	case reflect.Invalid:
 		size = 4 // null
 	case reflect.String:
+		if !utf8.ValidString(value.String()) {
+			return ErrInvalidAttachment
+		}
 		if consumeJSONString(budget, value.String(), true) {
 			return nil
 		}

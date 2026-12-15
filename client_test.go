@@ -140,9 +140,6 @@ func TestCredentialRedaction(t *testing.T) {
 		t.Fatalf("transport cause: %v", err)
 	}
 	assertScrubbed(t, fmt.Sprintf("%v %#v %#v", err, transport, transport.Unwrap()), key)
-	if !strings.Contains(err.Error(), redacted) {
-		t.Fatal("missing redaction in transport error")
-	}
 }
 
 func assertScrubbed(t *testing.T, output string, secrets ...string) {
@@ -326,4 +323,54 @@ func TestNonSuccessHTTPStatus(t *testing.T) {
 			t.Errorf("HTTP %d: %v", status, err)
 		}
 	}
+}
+
+func TestCredentialEndpointsOmitStructuredAPIErrorDetails(t *testing.T) {
+	const issuedToken = "re_newly_issued_secret_98765"
+	const issuedSecret = "whsec_newly_issued_secret_98765"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		if strings.HasPrefix(r.URL.Path, "/api-keys") {
+			_, _ = fmt.Fprintf(w, `{"statusCode":422,"name":"validation_error","message":"echo %s"}`, issuedToken)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"error":"echo %s"}`, issuedSecret)
+	}))
+	defer server.Close()
+
+	client, err := New("re_configured_key", WithBaseURL(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.APIKeys.Create(t.Context(), Resource{"name": "example"}); !errors.Is(err, ErrAPI) {
+		t.Fatalf("APIKeys.Create: %v", err)
+	} else {
+		assertScrubbed(t, fmt.Sprintf("%v %#v", err, err), issuedToken)
+	}
+	if _, err := client.Webhooks.RotateSigningSecret(t.Context(), "wh_1"); !errors.Is(err, ErrAPI) {
+		t.Fatalf("Webhooks.RotateSigningSecret: %v", err)
+	} else {
+		assertScrubbed(t, fmt.Sprintf("%v %#v", err, err), issuedSecret)
+	}
+}
+
+func TestMalformedRedirectLocationOmittedFromTransportError(t *testing.T) {
+	const badLocation = "http://[::1:secret-redirect-target"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", badLocation)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	client, err := New("re_configured_key", WithBaseURL(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Usage.Get(t.Context())
+	if !errors.Is(err, ErrTransport) {
+		t.Fatalf("malformed redirect: %v", err)
+	}
+	assertScrubbed(t, err.Error(), badLocation, "secret-redirect-target", server.URL)
 }

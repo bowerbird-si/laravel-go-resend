@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -111,20 +112,9 @@ func decodeCollectionItems[T any](data json.RawMessage) ([]T, any, error) {
 		if err := decodeJSON(entry, &items[i]); err != nil {
 			return nil, nil, err
 		}
-		switch item := any(items[i]).(type) {
-		case APIKey:
-			raw[i] = item.Raw
-		case Webhook:
-			raw[i] = item.Raw
-		case *APIKey:
-			if item != nil {
-				raw[i] = item.Raw
-			}
-		case *Webhook:
-			if item != nil {
-				raw[i] = item.Raw
-			}
-		default:
+		if sanitized, ok := redactedCollectionRaw(items[i]); ok {
+			raw[i] = sanitized
+		} else {
 			if err := decodeJSON(entry, &raw[i]); err != nil {
 				return nil, nil, err
 			}
@@ -138,6 +128,36 @@ func decodeModel(data []byte, target any, raw *Resource) error {
 		return err
 	}
 	return decodeJSON(data, raw)
+}
+
+func redactedCollectionRaw(value any) (any, bool) {
+	v := reflect.ValueOf(value)
+	if !v.IsValid() {
+		return nil, false
+	}
+	isCredentialType := func(t reflect.Type) bool {
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		return t == reflect.TypeFor[APIKey]() || t == reflect.TypeFor[Webhook]()
+	}
+	if !isCredentialType(v.Type()) {
+		return nil, false
+	}
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return nil, true
+		}
+		v = v.Elem()
+	}
+	switch item := v.Interface().(type) {
+	case APIKey:
+		return item.Raw, true
+	case Webhook:
+		return item.Raw, true
+	default:
+		return nil, false
+	}
 }
 
 // APIKey describes an API key record and protects its token in logs and serialized output.

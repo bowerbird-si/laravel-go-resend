@@ -176,49 +176,32 @@ func (t *transport) transportError(err error) error {
 	if errors.Is(err, ErrRedirectNotAllowed) {
 		return &TransportError{Cause: ErrRedirectNotAllowed}
 	}
-	// Retain classifications without retaining the original error or request URL.
+	// Retain classifications without copying raw url.Error or redirect text.
 	var op string
-	var requestURLs []string
 	for {
 		var urlErr *url.Error
 		if !errors.As(err, &urlErr) {
 			break
 		}
-		if op == "" {
+		if op == "" && urlErr.Op != "" {
 			op = urlErr.Op + ": "
 		}
-		requestURLs = append(requestURLs, urlErr.URL)
 		err = urlErr.Err
 	}
-	message := err.Error()
-	for _, target := range requestURLs {
-		if target == "" {
-			continue
-		}
-		message = strings.ReplaceAll(message, target, redacted)
-		if decoded, err := url.PathUnescape(target); err == nil {
-			message = strings.ReplaceAll(message, decoded, redacted)
-		}
-		if u, err := url.Parse(target); err == nil {
-			for _, value := range []string{u.EscapedPath(), u.Path, u.RawQuery} {
-				if value != "" && value != "/" {
-					message = strings.ReplaceAll(message, value, redacted)
-				}
-			}
-		}
-	}
-	message = scrub(op+message, t.apiKey)
-	message = strings.ToValidUTF8(message[:min(len(message), 200)], "")
 	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, net.ErrClosed, io.EOF, io.ErrUnexpectedEOF} {
 		if errors.Is(err, sentinel) {
-			return &TransportError{Cause: fmt.Errorf("%s: %w", message, sentinel)}
+			return &TransportError{Cause: fmt.Errorf("%s%w", op, sentinel)}
 		}
 	}
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
-		return &TransportError{Cause: fmt.Errorf("%s: %w", message, errno)}
+		return &TransportError{Cause: fmt.Errorf("%s%w", op, errno)}
 	}
-	return &TransportError{Cause: errors.New(message)}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return &TransportError{Cause: fmt.Errorf("%srequest timed out", op)}
+	}
+	return &TransportError{Cause: fmt.Errorf("%sHTTP request failed", op)}
 }
 
 type requestPath struct {

@@ -156,6 +156,17 @@ func parseResponse(status int, contentType string, body []byte, key string, omit
 		return nil
 	}
 
+	if omitBody {
+		// Structured API errors on credential-bearing endpoints omit provider
+		// diagnostics so echoed tokens or signing secrets cannot leak.
+		return &APIError{
+			StatusCode: status,
+			HTTPStatus: status,
+			Name:       http.StatusText(status),
+			Message:    "API error details omitted for credential-bearing endpoint",
+		}
+	}
+
 	var top Resource
 	_ = decodeJSON(body, &top) // Non-object JSON has no structured error details.
 	details := top

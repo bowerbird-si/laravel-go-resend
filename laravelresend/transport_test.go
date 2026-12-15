@@ -132,3 +132,31 @@ func TestTransportRejectsInvalidCalendarUTF8(t *testing.T) {
 		t.Fatalf("calendar UTF-8: %v", err)
 	}
 }
+
+func TestTransportRejectsFloatEncodedStatusCodes(t *testing.T) {
+	for _, body := range []string{
+		`{"id":"em_1","statusCode":422.0,"message":"Invalid field"}`,
+		`{"id":"em_1","statusCode":"422.0","message":"Invalid field"}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
+			client, err := resend.New("example-key", resend.WithBaseURL(server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			email := &mail.Email{From: mail.Addr("sender@example.com"), To: []mail.Address{mail.Addr("to@example.com")}}
+			var rejection *mail.RejectedError
+			err = NewTransport(client).Send(t.Context(), email)
+			if !errors.As(err, &rejection) || rejection.Status != 422 {
+				t.Fatalf("float statusCode: %v", err)
+			}
+			if _, ok := email.Headers["X-Resend-Email-ID"]; ok {
+				t.Fatal("rejected send mutated X-Resend-Email-ID")
+			}
+		})
+	}
+}

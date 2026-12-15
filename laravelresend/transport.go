@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
 	"mime"
 	"slices"
 	"strconv"
@@ -61,11 +62,8 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	if number, ok := sent.Raw.Number("statusCode"); ok {
 		statusCode = number.String()
 	}
-	status, _ := strconv.Atoi(statusCode)
-	if status < 400 || status > 599 {
-		status = 0
-	}
-	if responseError := sent.Raw["error"]; status != 0 || strings.TrimSpace(sent.ID) == "" ||
+	status, rejectedByCode := parseProviderStatusCode(statusCode)
+	if responseError := sent.Raw["error"]; rejectedByCode || strings.TrimSpace(sent.ID) == "" ||
 		strings.ContainsFunc(sent.ID, unicode.IsControl) || (responseError != nil && responseError != "") {
 		reason := sent.Raw.String("message")
 		if reason == "" {
@@ -85,6 +83,21 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	headers[emailIDHeader] = sent.ID
 	email.Headers = headers
 	return nil
+}
+
+func parseProviderStatusCode(raw string) (int, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, false
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 400 {
+		return 0, false
+	}
+	if value <= 599 {
+		return int(value), true
+	}
+	return 0, true
 }
 
 func rejectEmail(err error) *mail.RejectedError {

@@ -1,6 +1,7 @@
 package resend
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -278,5 +279,34 @@ func TestBase64PaddingMustBeTerminal(t *testing.T) {
 	budget := attachmentBudget{raw: 2048, wire: 2048}
 	if _, err := prepareAttachment(Attachment{Filename: "example", Content: content}, &budget); !errors.Is(err, ErrInvalidAttachment) {
 		t.Fatalf("internal base64 padding: %v", err)
+	}
+}
+
+func TestExtraAttachmentRejectsInvalidUTF8BeforeEncoding(t *testing.T) {
+	invalid := string([]byte{0xff, 0xfe})
+	for _, tc := range []struct {
+		name string
+		val  any
+	}{
+		{"go string", []Resource{{"filename": "invite.ics", "content_type": "text/calendar", "content": invalid}}},
+		{"raw json", json.RawMessage([]byte(`[{"filename":"invite.ics","content_type":"text/calendar","content":"` + invalid + `"}]`))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			budget := attachmentBudget{raw: 2048, wire: 2048}
+			_, err := prepareEmail(SendEmailRequest{Extra: Resource{"attachments": tc.val}}, &budget, "example-key")
+			if !errors.Is(err, ErrInvalidAttachment) {
+				t.Fatalf("invalid UTF-8 extra attachment: %v", err)
+			}
+		})
+	}
+}
+
+func TestMultipartStructuredFieldBoundedBeforeAllocation(t *testing.T) {
+	var buf bytes.Buffer
+	_, err := multipartPayload(Resource{
+		"segment_ids": []string{strings.Repeat("a", 512)},
+	}).write(&buf, 128, "example-key")
+	if !errors.Is(err, ErrAttachmentTooLarge) {
+		t.Fatalf("oversized structured multipart field: %v", err)
 	}
 }
