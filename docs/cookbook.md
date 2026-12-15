@@ -78,7 +78,9 @@ func sendDigestBatch(ctx context.Context, client *resend.Client, recipients []st
 **Setup:** Set `RESEND_WEBHOOK_SECRET` (for example `whsec_...`) in `.env` and register listeners in `laravel.Options.Listeners`.
 
 ```go
-func webhookAppOptions(secret string, seen map[string]bool) laravel.Options {
+// Import sync for this in-memory deduplication example.
+func webhookAppOptions(secret string) laravel.Options {
+	var seen sync.Map
 	return laravel.Options{
 		Packages: []laravel.Package{
 			laravelresend.New(func(cfg *laravelresend.Config) {
@@ -87,17 +89,17 @@ func webhookAppOptions(secret string, seen map[string]bool) laravel.Options {
 		},
 		Listeners: []laravel.Listener{
 			laravel.Listen(func(ctx context.Context, ev laravelresend.EmailDelivered) error {
-				if seen[ev.Headers.SvixID] {
+				if _, duplicate := seen.LoadOrStore(ev.Headers.SvixID, struct{}{}); duplicate {
 					return nil
 				}
-				seen[ev.Headers.SvixID] = true
+				// Record delivery.
 				return nil
 			}),
 			laravel.Listen(func(ctx context.Context, ev laravelresend.EmailBounced) error {
-				if seen[ev.Headers.SvixID] {
+				if _, duplicate := seen.LoadOrStore(ev.Headers.SvixID, struct{}{}); duplicate {
 					return nil
 				}
-				seen[ev.Headers.SvixID] = true
+				// Record the bounce.
 				return nil
 			}),
 		},
@@ -108,7 +110,7 @@ func webhookAppOptions(secret string, seen map[string]bool) laravel.Options {
 **How it works and pitfalls:**
 - The route mounts on `app.Bare(...)` so CSRF middleware does not reject external Resend POST requests.
 - Requests without a valid `svix-signature` or outside `WebhookTolerance` (default 300s) fail with `403 Forbidden`.
-- Always deduplicate on `ev.Headers.SvixID` in persistent storage because Resend retries timed-out webhook deliveries.
+- The in-memory map deduplicates within one process. In production, use an atomic unique constraint or a shared cache lock keyed by `ev.Headers.SvixID` so retries across workers are deduplicated.
 
 ## 4. Manage domains, contacts, and broadcasts with the core client
 

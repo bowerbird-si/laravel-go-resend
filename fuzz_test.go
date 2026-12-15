@@ -1,10 +1,13 @@
 package resend
 
 import (
+	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 )
 
 func FuzzWebhookVerify(f *testing.F) {
@@ -34,7 +37,7 @@ func FuzzWebhookVerify(f *testing.F) {
 func FuzzParseErrorResponse(f *testing.F) {
 	f.Fuzz(func(t *testing.T, status int, contentType string, body []byte) {
 		const key = "example-secret-value"
-		err := parseErrorResponse(status, contentType, body, key)
+		err := parseResponse(status, contentType, body, key, false)
 		if err == nil {
 			return
 		}
@@ -61,6 +64,60 @@ func FuzzValidateEmailRequest(f *testing.F) {
 			if body == nil || budget.raw < 0 || budget.wire < 0 {
 				t.Fatal("invalid prepared body or budget")
 			}
+		}
+	})
+}
+
+func FuzzCredentialCollection(f *testing.F) {
+	f.Add([]byte(`{"Data":[{"TOKEN":"issued","Signing_Secret":"secret"},null]}`))
+	f.Add([]byte(`{"data":[],"Data":[{"token":"issued"}]}`))
+	f.Add([]byte(`{"data":[{"token":true,"signing_secret":[]}]}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var keys Collection[*APIKey]
+		if json.Unmarshal(data, &keys) == nil {
+			checkCollectionRedaction(t, keys.Raw, "token")
+		}
+		var hooks Collection[*Webhook]
+		if json.Unmarshal(data, &hooks) == nil {
+			checkCollectionRedaction(t, hooks.Raw, "signing_secret")
+		}
+	})
+}
+
+func checkCollectionRedaction(t *testing.T, raw Resource, credential string) {
+	t.Helper()
+	for key, value := range raw {
+		if !strings.EqualFold(key, "data") || value == nil {
+			continue
+		}
+		for _, item := range value.([]any) {
+			fields, _ := item.(Resource)
+			for name, value := range fields {
+				if strings.EqualFold(name, credential) && value != redacted {
+					t.Fatal("unredacted credential in collection")
+				}
+			}
+		}
+	}
+}
+
+func FuzzNormalizeBaseURL(f *testing.F) {
+	f.Add("example.test/api")
+	f.Add("http://user@example.test/api")
+	f.Add("https://example.test/%00")
+	f.Fuzz(func(t *testing.T, input string) {
+		normalized, err := normalizeBaseURL(input)
+		if err != nil {
+			if !errors.Is(err, ErrInvalidBaseURL) {
+				t.Fatal(err)
+			}
+			return
+		}
+		parsed, err := url.Parse(normalized)
+		if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" ||
+			parsed.User != nil || strings.ContainsAny(normalized, "?#") || strings.ContainsFunc(parsed.Path, unicode.IsControl) ||
+			!strings.HasSuffix(normalized, "/") {
+			t.Fatal("accepted unsafe base URL")
 		}
 	})
 }

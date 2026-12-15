@@ -9,11 +9,13 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"reflect"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -23,7 +25,7 @@ const (
 	DefaultBaseURL = "https://api.resend.com/"
 	// DefaultMaxResponseBytes is the maximum response body size in bytes.
 	DefaultMaxResponseBytes = 10 << 20
-	// DefaultMaxAttachmentBytes is the maximum combined attachment content size in bytes.
+	// DefaultMaxAttachmentBytes caps the combined attachment JSON and multipart bodies in bytes.
 	DefaultMaxAttachmentBytes = 40 << 20
 
 	redacted = "[REDACTED]"
@@ -64,7 +66,8 @@ func WithUserAgent(userAgent string) Option {
 	}
 }
 
-// WithMaxResponseBytes sets a positive response body limit in bytes.
+// WithMaxResponseBytes sets a positive response body limit in bytes, such as 1 << 20.
+// No PHP equivalent. This is a Go safety limit.
 func WithMaxResponseBytes(limit int64) Option {
 	return func(t *transport) error {
 		if limit <= 0 {
@@ -75,7 +78,9 @@ func WithMaxResponseBytes(limit int64) Option {
 	}
 }
 
-// WithMaxAttachmentBytes sets a positive combined attachment content limit in bytes.
+// WithMaxAttachmentBytes caps decoded attachment content, combined attachment JSON,
+// and multipart bodies in bytes, for example 10 << 20.
+// No PHP equivalent. This is a Go safety limit.
 func WithMaxAttachmentBytes(limit int64) Option {
 	return func(t *transport) error {
 		if limit <= 0 {
@@ -168,15 +173,52 @@ type transport struct {
 }
 
 func (t *transport) transportError(err error) error {
+	if errors.Is(err, ErrRedirectNotAllowed) {
+		return &TransportError{Cause: ErrRedirectNotAllowed}
+	}
 	// Retain classifications without retaining the original error or request URL.
-	cause := errors.New(scrub(err.Error(), t.apiKey))
-	for _, sentinel := range []error{ErrRedirectNotAllowed, context.Canceled, context.DeadlineExceeded} {
-		if errors.Is(err, sentinel) {
-			cause = fmt.Errorf("%w: %s", sentinel, cause)
+	var op string
+	var requestURLs []string
+	for {
+		var urlErr *url.Error
+		if !errors.As(err, &urlErr) {
 			break
 		}
+		if op == "" {
+			op = urlErr.Op + ": "
+		}
+		requestURLs = append(requestURLs, urlErr.URL)
+		err = urlErr.Err
 	}
-	return &TransportError{Cause: cause}
+	message := err.Error()
+	for _, target := range requestURLs {
+		if target == "" {
+			continue
+		}
+		message = strings.ReplaceAll(message, target, redacted)
+		if decoded, err := url.PathUnescape(target); err == nil {
+			message = strings.ReplaceAll(message, decoded, redacted)
+		}
+		if u, err := url.Parse(target); err == nil {
+			for _, value := range []string{u.EscapedPath(), u.Path, u.RawQuery} {
+				if value != "" && value != "/" {
+					message = strings.ReplaceAll(message, value, redacted)
+				}
+			}
+		}
+	}
+	message = scrub(op+message, t.apiKey)
+	message = strings.ToValidUTF8(message[:min(len(message), 200)], "")
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, net.ErrClosed, io.EOF, io.ErrUnexpectedEOF} {
+		if errors.Is(err, sentinel) {
+			return &TransportError{Cause: fmt.Errorf("%s: %w", message, sentinel)}
+		}
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return &TransportError{Cause: fmt.Errorf("%s: %w", message, errno)}
+	}
+	return &TransportError{Cause: errors.New(message)}
 }
 
 type requestPath struct {
@@ -270,16 +312,18 @@ func request[T any](ctx context.Context, t *transport, method string, path reque
 		return zero, t.transportError(err)
 	}
 	contentType = resp.Header.Get("Content-Type")
-	if err := parseErrorResponse(resp.StatusCode, contentType, data, t.apiKey); err != nil {
+	segment, _, _ := strings.Cut(path.value, "/")
+	omitBody := segment == "api-keys" || segment == "webhooks" || credentialResponseType(reflect.TypeFor[T]())
+	if err := parseResponse(resp.StatusCode, contentType, data, t.apiKey, omitBody); err != nil {
 		return zero, err
 	}
 
 	var result T
 	if len(bytes.TrimSpace(data)) == 0 || bytes.TrimSpace(data)[0] != '{' {
-		return zero, responseError(resp.StatusCode, contentType, data, "expected a JSON object", t.apiKey)
+		return zero, responseError(resp.StatusCode, contentType, data, "expected a JSON object", t.apiKey, omitBody)
 	}
 	if err := decodeJSON(data, &result); err != nil {
-		return zero, responseError(resp.StatusCode, contentType, data, err.Error(), t.apiKey)
+		return zero, responseError(resp.StatusCode, contentType, data, err.Error(), t.apiKey, omitBody)
 	}
 	return result, nil
 }
@@ -292,8 +336,22 @@ func jsonBody(body any) ([]byte, error) {
 	if value.Kind() == reflect.Map && value.IsNil() {
 		return []byte("{}"), nil
 	}
-	if value.Kind() == reflect.Slice && value.IsNil() {
-		return []byte("[]"), nil
+	if value.Kind() == reflect.Slice && value.Len() == 0 {
+		return []byte("{}"), nil
 	}
 	return json.Marshal(body)
+}
+
+func credentialResponseType(typ reflect.Type) bool {
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	switch typ {
+	case reflect.TypeFor[APIKey](), reflect.TypeFor[Webhook](),
+		reflect.TypeFor[Collection[APIKey]](), reflect.TypeFor[Collection[Webhook]](),
+		reflect.TypeFor[Collection[*APIKey]](), reflect.TypeFor[Collection[*Webhook]]():
+		return true
+	default:
+		return false
+	}
 }

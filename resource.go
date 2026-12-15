@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
+	"strings"
 )
 
 // Resource contains arbitrary API attributes, such as Resource{"name": "example"}.
@@ -49,24 +52,85 @@ type Collection[T any] struct {
 // UnmarshalJSON decodes the items and preserves the list metadata.
 // PHP equivalent: Resend\Collection::from.
 func (c *Collection[T]) UnmarshalJSON(data []byte) error {
-	type wire Collection[T]
-	var decoded wire
-	if err := decodeModel(data, &decoded, &decoded.Raw); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	// The typed entries retain credentials in redacted form.
-	if items, ok := decoded.Raw["data"].([]any); ok {
-		for i, item := range decoded.Data {
-			switch item := any(item).(type) {
-			case APIKey:
-				items[i] = item.Raw
-			case Webhook:
-				items[i] = item.Raw
+	var decoded Collection[T]
+	if fields != nil {
+		decoded.Raw = make(Resource, len(fields))
+	}
+	var dataKey string
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		value := fields[name]
+		var attribute any
+		switch {
+		case strings.EqualFold(name, "data"):
+			if dataKey != "" {
+				return fmt.Errorf("ambiguous collection data field")
+			}
+			dataKey = name
+			continue
+		case strings.EqualFold(name, "object"):
+			if err := decodeJSON(value, &decoded.Object); err != nil {
+				return err
+			}
+		case strings.EqualFold(name, "has_more"):
+			if err := decodeJSON(value, &decoded.HasMore); err != nil {
+				return err
+			}
+		}
+		if err := decodeJSON(value, &attribute); err != nil {
+			return err
+		}
+		decoded.Raw[name] = attribute
+	}
+	if dataKey != "" {
+		items, raw, err := decodeCollectionItems[T](fields[dataKey])
+		if err != nil {
+			return err
+		}
+		decoded.Data = items
+		decoded.Raw[dataKey] = raw
+	}
+	*c = decoded
+	return nil
+}
+
+func decodeCollectionItems[T any](data json.RawMessage) ([]T, any, error) {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil, nil, err
+	}
+	if entries == nil {
+		return nil, nil, nil
+	}
+	items := make([]T, len(entries))
+	raw := make([]any, len(entries))
+	for i, entry := range entries {
+		if err := decodeJSON(entry, &items[i]); err != nil {
+			return nil, nil, err
+		}
+		switch item := any(items[i]).(type) {
+		case APIKey:
+			raw[i] = item.Raw
+		case Webhook:
+			raw[i] = item.Raw
+		case *APIKey:
+			if item != nil {
+				raw[i] = item.Raw
+			}
+		case *Webhook:
+			if item != nil {
+				raw[i] = item.Raw
+			}
+		default:
+			if err := decodeJSON(entry, &raw[i]); err != nil {
+				return nil, nil, err
 			}
 		}
 	}
-	*c = Collection[T](decoded)
-	return nil
+	return items, raw, nil
 }
 
 func decodeModel(data []byte, target any, raw *Resource) error {
@@ -102,17 +166,41 @@ func (k *APIKey) UnmarshalJSON(data []byte) error {
 	if err := decodeModel(data, &decoded, &decoded.Raw); err != nil {
 		return err
 	}
-	decoded.token = takeCredential(decoded.Raw, "token")
+	credential, err := takeCredential(decoded.Raw, "token")
+	if err != nil {
+		return err
+	}
+	decoded.token = credential
 	*k = APIKey(decoded)
 	return nil
 }
 
-func takeCredential(raw Resource, field string) string {
-	value := raw.String(field)
-	if value != "" {
-		raw[field] = redacted
+func takeCredential(raw Resource, field string) (string, error) {
+	var credential string
+	var found, invalid bool
+	for _, name := range slices.Sorted(maps.Keys(raw)) {
+		if !strings.EqualFold(name, field) {
+			continue
+		}
+		value := raw[name]
+		raw[name] = redacted
+		if value == nil {
+			continue
+		}
+		token, ok := value.(string)
+		if !ok {
+			invalid = true
+			continue
+		}
+		if name == field || !found {
+			credential = token
+			found = true
+		}
 	}
-	return value
+	if invalid {
+		return "", fmt.Errorf("invalid %s: expected a string or null", field)
+	}
+	return credential, nil
 }
 
 // String returns "[REDACTED]".
@@ -348,7 +436,11 @@ func (r *Webhook) UnmarshalJSON(data []byte) error {
 	if err := decodeModel(data, &decoded, &decoded.Raw); err != nil {
 		return err
 	}
-	decoded.signingSecret = takeCredential(decoded.Raw, "signing_secret")
+	credential, err := takeCredential(decoded.Raw, "signing_secret")
+	if err != nil {
+		return err
+	}
+	decoded.signingSecret = credential
 	*r = Webhook(decoded)
 	return nil
 }

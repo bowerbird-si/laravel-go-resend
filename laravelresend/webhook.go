@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"unicode/utf8"
 
 	"go.laravel.com/event"
@@ -71,8 +72,31 @@ func parseWebhookPayload(body []byte) (string, map[string]any, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
-	var payload map[string]any
-	if err := decoder.Decode(&payload); err != nil {
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('{') {
+		return "", nil, errInvalidPayload
+	}
+	payload := make(map[string]any)
+	var hasType bool
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return "", nil, errInvalidPayload
+		}
+		key := token.(string) // An object key token is always a string.
+		if strings.EqualFold(key, "type") {
+			if hasType {
+				return "", nil, errInvalidPayload
+			}
+			hasType = true
+		}
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			return "", nil, errInvalidPayload
+		}
+		payload[key] = value
+	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
 		return "", nil, errInvalidPayload
 	}
 	eventType, ok := payload["type"].(string)

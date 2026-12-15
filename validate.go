@@ -1,6 +1,7 @@
 package resend
 
 import (
+	"encoding"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -8,8 +9,11 @@ import (
 	"maps"
 	"mime"
 	"net/url"
+	"reflect"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // SendEmailRequest describes an email to send. PHP equivalent: the parameters to Resend\Service\Email::send.
@@ -58,9 +62,11 @@ type Tag struct {
 type Attachment struct {
 	// Filename is the attachment's display name, such as "report.pdf". PHP equivalent: filename.
 	Filename string `json:"filename"`
-	// Content is base64 data or raw text for text/calendar. PHP equivalent: content.
+	// Content is base64 data. For raw text/calendar content, set Content to the UTF-8 text.
+	// PHP equivalent: content.
 	Content string `json:"content,omitempty"`
-	// ContentBytes holds raw bytes that the client encodes as base64. PHP equivalent: content.
+	// ContentBytes always encodes raw bytes as base64. Use Content for raw calendar text.
+	// PHP equivalent: content.
 	ContentBytes []byte `json:"-"`
 	// Path is an HTTPS URL for a remote attachment. PHP equivalent: path.
 	Path string `json:"path,omitempty"`
@@ -118,7 +124,8 @@ func prepareAttachment(a Attachment, budget *attachmentBudget) (Attachment, erro
 			return Attachment{}, ErrInvalidAttachment
 		}
 	}
-	if a.ContentBytes != nil {
+	encodeBytes := a.ContentBytes != nil
+	if encodeBytes {
 		size := int64(len(a.ContentBytes))
 		// Check the base64 expansion before allocating and avoid integer overflow.
 		if size > budget.raw || size > (budget.wire/4)*3 {
@@ -132,7 +139,18 @@ func prepareAttachment(a Attachment, budget *attachmentBudget) (Attachment, erro
 		if size > budget.wire {
 			return Attachment{}, ErrAttachmentTooLarge
 		}
-		if mediaType != "text/calendar" {
+		if mediaType == "text/calendar" {
+			if !utf8.ValidString(a.Content) {
+				return Attachment{}, ErrInvalidAttachment
+			}
+			if !consumeJSONString(&budget.wire, a.Content, false) {
+				return Attachment{}, ErrAttachmentTooLarge
+			}
+		} else {
+			if index := strings.IndexByte(a.Content, '='); index >= 0 &&
+				(a.Content[index:] != "=" && a.Content[index:] != "==") {
+				return Attachment{}, ErrInvalidAttachment
+			}
 			if hasHeaderControls(a.Content) {
 				return Attachment{}, ErrInvalidAttachment
 			}
@@ -147,13 +165,39 @@ func prepareAttachment(a Attachment, budget *attachmentBudget) (Attachment, erro
 		}
 		budget.raw -= size
 	}
-	budget.wire -= int64(len(a.Content))
+	if encodeBytes || mediaType != "text/calendar" {
+		budget.wire -= int64(len(a.Content))
+	}
 	return a, nil
 }
 
 func prepareAttachments(items []Attachment, budget *attachmentBudget) ([]Attachment, error) {
+	if items == nil {
+		return nil, nil
+	}
+	if !consumeBytes(&budget.wire, 2) ||
+		len(items) > 0 && !consumeBytes(&budget.wire, int64(len(items)-1)) ||
+		int64(len(items)) > budget.wire/int64(len(`{"filename":""}`)) {
+		return nil, ErrAttachmentTooLarge
+	}
 	result := make([]Attachment, len(items))
 	for i, attachment := range items {
+		if !consumeBytes(&budget.wire, int64(len(`{"filename":}`))) ||
+			!consumeJSONString(&budget.wire, attachment.Filename, true) {
+			return nil, ErrAttachmentTooLarge
+		}
+		for _, field := range []struct{ name, value string }{
+			{"path", attachment.Path}, {"content_type", attachment.ContentType}, {"content_id", attachment.ContentID},
+		} {
+			if field.value != "" && (!consumeBytes(&budget.wire, int64(len(field.name)+4)) ||
+				!consumeJSONString(&budget.wire, field.value, true)) {
+				return nil, ErrAttachmentTooLarge
+			}
+		}
+		if (attachment.Content != "" && attachment.ContentBytes == nil || len(attachment.ContentBytes) != 0) &&
+			!consumeBytes(&budget.wire, int64(len(`,"content":""`))) {
+			return nil, ErrAttachmentTooLarge
+		}
 		prepared, err := prepareAttachment(attachment, budget)
 		if err != nil {
 			return nil, err
@@ -161,6 +205,37 @@ func prepareAttachments(items []Attachment, budget *attachmentBudget) ([]Attachm
 		result[i] = prepared
 	}
 	return result, nil
+}
+
+// consumeJSONString accounts for encoding/json's default escaping without allocating.
+func consumeJSONString(budget *int64, value string, quotes bool) bool {
+	if quotes && !consumeBytes(budget, 2) {
+		return false
+	}
+	for len(value) != 0 {
+		r, width := utf8.DecodeRuneInString(value)
+		value = value[width:]
+		size := int64(width)
+		switch {
+		case strings.ContainsRune("\"\\\b\f\n\r\t", r):
+			size = 2
+		case r < 0x20 || r == '<' || r == '>' || r == '&' || r == '\u2028' || r == '\u2029' ||
+			(r == utf8.RuneError && width == 1):
+			size = 6
+		}
+		if !consumeBytes(budget, size) {
+			return false
+		}
+	}
+	return true
+}
+
+func consumeBytes(budget *int64, size int64) bool {
+	if size > *budget {
+		return false
+	}
+	*budget -= size
+	return true
 }
 
 func prepareEmail(req SendEmailRequest, budget *attachmentBudget, key string) (Resource, error) {
@@ -217,6 +292,19 @@ func prepareAttachmentValue(value any, budget *attachmentBudget) (any, error) {
 	if typed, ok := value.([]Attachment); ok {
 		return prepareAttachments(typed, budget)
 	}
+	if raw, ok := value.(json.RawMessage); ok {
+		if int64(len(raw)) > budget.wire {
+			return nil, ErrAttachmentTooLarge
+		}
+		// Check the exact input before accepting it as a JSON list.
+		if !json.Valid(raw) || decodeJSON(raw, &value) != nil {
+			return nil, ErrInvalidAttachment
+		}
+	}
+	remaining := budget.wire
+	if err := consumeJSONValue(&remaining, reflect.ValueOf(value), 0); err != nil {
+		return nil, err
+	}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return nil, ErrInvalidAttachment
@@ -241,7 +329,93 @@ func prepareAttachmentValue(value any, budget *attachmentBudget) (any, error) {
 			return nil, err
 		}
 	}
+	budget.wire = remaining
 	return fields, nil
+}
+
+// Check plain JSON values before calling json.Marshal, which allocates its whole output.
+// Reject custom encoders and cycles because their output cannot be bounded this way.
+func consumeJSONValue(budget *int64, value reflect.Value, depth int) error {
+	if depth > 64 {
+		return ErrInvalidAttachment
+	}
+	if value.Kind() == reflect.Interface {
+		value = value.Elem()
+	}
+	var size int64
+	if value.CanAddr() {
+		switch value.Addr().Interface().(type) {
+		case json.Marshaler, encoding.TextMarshaler:
+			return ErrInvalidAttachment
+		}
+	}
+	if value.IsValid() {
+		switch value.Interface().(type) {
+		case json.Number:
+			if consumeBytes(budget, int64(len(value.String()))) {
+				return nil
+			}
+			return ErrAttachmentTooLarge
+		case json.Marshaler, encoding.TextMarshaler:
+			return ErrInvalidAttachment
+		}
+	}
+	switch value.Kind() {
+	case reflect.Invalid:
+		size = 4 // null
+	case reflect.String:
+		if consumeJSONString(budget, value.String(), true) {
+			return nil
+		}
+		return ErrAttachmentTooLarge
+	case reflect.Bool:
+		size = int64(len(strconv.FormatBool(value.Bool())))
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		size = int64(len(strconv.FormatInt(value.Int(), 10)))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		size = int64(len(strconv.FormatUint(value.Uint(), 10)))
+	case reflect.Float32, reflect.Float64:
+		size = 32 // Upper bound for a JSON float64.
+	case reflect.Map:
+		if value.Type().Key().Kind() != reflect.String {
+			return ErrInvalidAttachment
+		}
+		if value.IsNil() {
+			size = 4
+			break
+		}
+		size = 2 + int64(max(0, value.Len()-1))
+		for fields := value.MapRange(); fields.Next(); {
+			if !consumeBytes(budget, 1) || !consumeJSONString(budget, fields.Key().String(), true) {
+				return ErrAttachmentTooLarge
+			}
+			if err := consumeJSONValue(budget, fields.Value(), depth+1); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if value.Kind() == reflect.Slice {
+			if value.IsNil() {
+				size = 4
+				break
+			}
+			if value.Type().Elem().Kind() == reflect.Uint8 {
+				return ErrInvalidAttachment
+			}
+		}
+		size = 2 + int64(max(0, value.Len()-1))
+		for i := 0; i < value.Len(); i++ {
+			if err := consumeJSONValue(budget, value.Index(i), depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		return ErrInvalidAttachment
+	}
+	if !consumeBytes(budget, size) {
+		return ErrAttachmentTooLarge
+	}
+	return nil
 }
 
 func validateEmailHeaders(fields Resource) error {

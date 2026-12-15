@@ -10,7 +10,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -161,12 +163,13 @@ func TestHTTPErrorResponses(t *testing.T) {
 		kind, message           string
 	}{
 		{"legacy", `{"error":{"code":410,"type":"example-api-key","message":"example-api-key"}}`, "application/json", ErrAPI, 410, redacted, redacted},
-		{"string", `{"error":"example-api-key"}`, "application/json", ErrAPI, 422, "", redacted},
+		{"string", `{"error":"example-api-key"}`, "application/json", ErrAPI, 422, "Unprocessable Entity", redacted},
 		{"charset", `{"statusCode":400,"name":"invalid_parameter","message":"example-api-key"}`, "application/json; charset=utf-8", ErrAPI, 400, "invalid_parameter", redacted},
 		{"non-json", strings.Repeat("x", 198) + key + strings.Repeat("x", 300), "text/plain", ErrUnserializableResponse, 0, "", ""},
 		{"invalid-json", `{"message":"example-api-key"`, "application/json", ErrUnserializableResponse, 0, "", ""},
 		{"empty-json", "", "application/json", ErrUnserializableResponse, 0, "", ""},
-		{"unknown-name", `{"name":"new_error"}`, "application/json", nil, 0, "", ""},
+		{"problem-json", `{"message":"Rejected"}`, "application/problem+json", ErrAPI, 422, "Unprocessable Entity", "Rejected"},
+		{"unknown-name", `{"name":"new_error"}`, "application/json", ErrAPI, 422, "new_error", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -202,9 +205,125 @@ func TestKnownAPIErrorNames(t *testing.T) {
 	for _, name := range names {
 		body := fmt.Appendf(nil, `{"statusCode":429,"name":%q,"message":"example"}`, name)
 		var api *APIError
-		err := parseErrorResponse(400, "application/json", body, "")
+		err := parseResponse(400, "application/json", body, "", false)
 		if !errors.As(err, &api) || api.Name != name || api.StatusCode != 429 || api.HTTPStatus != 400 {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestCredentialResponseDiagnostics(t *testing.T) {
+	const credential = "example-issued-credential"
+	for _, tc := range []struct {
+		name, path, contentType, body string
+		call                          func(*Client) error
+	}{
+		{"key content type", "/api-keys", "text/plain", `{"token":"` + credential + `"}`, func(c *Client) error {
+			_, err := c.APIKeys.Create(t.Context(), Resource{})
+			return err
+		}},
+		{"key malformed", "/api-keys", "application/json", `{"token":"` + credential + `"`, func(c *Client) error {
+			_, err := c.APIKeys.Create(t.Context(), Resource{})
+			return err
+		}},
+		{"key decode", "/api-keys", "application/json", `{"token":"` + credential + `","id":[]}`, func(c *Client) error {
+			_, err := c.APIKeys.Create(t.Context(), Resource{})
+			return err
+		}},
+		{"webhook content type", "/webhooks", "text/plain", `{"signing_secret":"` + credential + `"}`, func(c *Client) error {
+			_, err := c.Webhooks.Create(t.Context(), Resource{})
+			return err
+		}},
+		{"webhook decode", "/webhooks", "application/json", `{"signing_secret":"` + credential + `","id":[]}`, func(c *Client) error {
+			_, err := c.Webhooks.Create(t.Context(), Resource{})
+			return err
+		}},
+		{"webhook rotation content type", "/webhooks/wh_1/signing-secret/rotate", "text/plain", `{"signing_secret":"` + credential + `"}`, func(c *Client) error {
+			_, err := c.Webhooks.RotateSigningSecret(t.Context(), "wh_1")
+			return err
+		}},
+		{"webhook rotation decode", "/webhooks/wh_1/signing-secret/rotate", "application/json", `{"signing_secret":"` + credential + `","id":[]}`, func(c *Client) error {
+			_, err := c.Webhooks.RotateSigningSecret(t.Context(), "wh_1")
+			return err
+		}},
+		{"credential model on another route", "/other", "application/json", `{"data":[{"token":"` + credential + `","id":[]}]}`, func(c *Client) error {
+			_, err := request[Collection[*APIKey]](t.Context(), c.Usage.t, http.MethodGet, route("other"), nil, nil, RequestOptions{})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tc.path {
+					t.Errorf("path = %q, want %q", r.URL.Path, tc.path)
+				}
+				w.Header().Set("Content-Type", tc.contentType)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			c, err := New("example-key", WithBaseURL(server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var unreadable *UnserializableResponseError
+			err = tc.call(c)
+			if !errors.As(err, &unreadable) || unreadable.BodySnippet != "" {
+				t.Fatal("expected an unreadable response error with no body snippet")
+			}
+			assertScrubbed(t, err.Error(), credential)
+		})
+	}
+}
+
+func TestTransportErrorsOmitURLs(t *testing.T) {
+	const endpoint = "inboxes/inbox%40example.test?cursor=private-query"
+	const location = "https://redirect.example.test/private-location"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, location, http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+
+	check := func(t *testing.T, client *Client, want error) {
+		t.Helper()
+		_, err := request[Resource](t.Context(), client.Usage.t, http.MethodGet, route("inboxes/%s", "inbox@example.test"),
+			url.Values{"cursor": {"private-query"}}, nil, RequestOptions{})
+		if !errors.Is(err, ErrTransport) || !errors.Is(err, want) {
+			t.Fatalf("transport error classification: %v", err)
+		}
+		assertScrubbed(t, err.Error(), server.URL, endpoint, "inbox%40example.test", "inbox@example.test", "private-query", location, "private-location")
+	}
+
+	c, err := New("example-key", WithBaseURL(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(t, c, ErrRedirectNotAllowed)
+
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, syscall.ECONNREFUSED} {
+		c, err := New("example-key", WithBaseURL(server.URL), WithHTTPClient(&http.Client{
+			Transport: failingTransport{&url.Error{
+				Op: "nested", URL: server.URL + "/" + endpoint,
+				Err: fmt.Errorf("exchange at %s/inboxes/inbox@example.test?cursor=private-query: %w", server.URL, cause),
+			}},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, c, cause)
+	}
+}
+
+func TestNonSuccessHTTPStatus(t *testing.T) {
+	for _, status := range []int{199, 300, 304, 400, 503} {
+		err := parseResponse(status, "application/json", []byte(`{}`), "", false)
+		if status < 400 {
+			if !errors.Is(err, ErrUnserializableResponse) {
+				t.Errorf("HTTP %d: %v", status, err)
+			}
+			continue
+		}
+		var api *APIError
+		if !errors.As(err, &api) || api.HTTPStatus != status || api.StatusCode != status || api.Name != http.StatusText(status) {
+			t.Errorf("HTTP %d: %v", status, err)
 		}
 	}
 }

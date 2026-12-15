@@ -30,7 +30,12 @@ func sendEmail(ctx context.Context, t *transport, message SendEmailRequest, opti
 	if err != nil {
 		return Email{}, err
 	}
-	return request[Email](ctx, t, http.MethodPost, route("emails"), nil, body, options)
+	sent, err := request[Email](ctx, t, http.MethodPost, route("emails"), nil, body, options)
+	// The Laravel mail transport uses this provider diagnostic for logical rejections.
+	if message := sent.Raw.String("message"); message != "" {
+		sent.Raw["message"] = scrub(message, t.apiKey)
+	}
+	return sent, err
 }
 
 func sendBatch(ctx context.Context, t *transport, messages []SendEmailRequest, options BatchOptions) (Collection[Email], error) {

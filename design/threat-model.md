@@ -67,16 +67,18 @@ This document covers the trust boundaries, attacker capabilities, and mitigation
   - Every resource ID is validated as a non-empty path segment free of CR/LF/NUL, `/`, `\`, `?`, `#`, and `..` traversal before constructing URLs.
   - Endpoints accepting an ID or email address (`inboxes`, `contacts`, `suppressions`) reject path separators, query/fragment delimiters, and control characters, and safely encode path segments where required (`inboxes` uses percent-encoding matching `resend-php`).
   - API response body reads are bounded (`DefaultMaxResponseBytes = 10 << 20`, configurable via `WithMaxResponseBytes`), returning `ErrResponseTooLarge` when exceeded.
-  - Non-JSON or malformed error body snippets in `UnserializableResponseError` are capped at 200 bytes and scrubbed of any API key.
+  - Unreadable responses from API key and webhook endpoints omit the response body and decoder details. Other unreadable response snippets are capped at 200 bytes and scrubbed of the configured API key.
 
 ## Fuzz testing
 
-Every parser and validator of untrusted input has a Go fuzz target with a committed seed corpus under `testdata/fuzz/`:
+The fuzz targets exercise these code paths:
 
-- `FuzzWebhookVerify`: Svix header parsing, timestamp bounds, secret decoding, and HMAC-SHA256 verification.
+- `FuzzWebhookVerify`: Svix secret decoding, string header values, timestamp and signature parsing, and signing and verification.
 - `FuzzParseErrorResponse`: untrusted HTTP status, `Content-Type`, and JSON/non-JSON API error body parsing.
-- `FuzzValidateEmailRequest`: email header injection and attachment validation.
-- `laravelresend.FuzzParseWebhookPayload`: untrusted webhook JSON envelope decoding and event routing.
+- `FuzzValidateEmailRequest`: typed email recipient, subject and custom header validation, attachment metadata, base64, and size limits.
+- `FuzzCredentialCollection`: API key and webhook pointer collection decoding, including case-variant keys and credential redaction.
+- `FuzzNormalizeBaseURL`: base URL parsing and validation of schemes, hosts, userinfo, paths, queries, and fragments.
+- `laravelresend.FuzzParseWebhookPayload`: UTF-8 and JSON envelope decoding, duplicate event type detection, and the typed event discriminator.
 
 ## Residual responsibilities for applications
 

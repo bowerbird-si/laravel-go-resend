@@ -48,10 +48,13 @@ tests = [
 [[ability]]
 id = "client.errors"
 upstream = "Resend\\Transporters\\HttpTransporter JSON ErrorException, UnserializableResponse, TransporterException, and empty ID validation"
-status = "covered"
+status = "diverged"
+reason = "Every non-2xx response fails, including JSON errors with unfamiliar names. Unreadable credential responses omit their bodies."
 core = true
 tests = [
   "conformance_core_test.go::TestConformanceClientErrors",
+  "client_test.go::TestHTTPErrorResponses",
+  "client_test.go::TestCredentialResponseDiagnostics",
   "testdata/conformance/client-errors.json#error-resend-validation-error",
   "testdata/conformance/client-errors.json#error-resend-invalid-api-key",
   "testdata/conformance/client-errors.json#error-resend-rate-limit-exceeded",

@@ -128,6 +128,13 @@ func TestAPIKeyFallbackAndMissing(t *testing.T) {
 		t.Fatal("the framework mail config did not take precedence over SERVICES_RESEND_KEY")
 	}
 
+	servicesOnly := laraveltest.New(t, testOptions(New()), laraveltest.Env(map[string]string{
+		"RESEND_API_KEY": "", "MAIL_RESEND_KEY": "", "SERVICES_RESEND_KEY": "example-fallback-key",
+	}))
+	if ConfigFrom(servicesOnly.Context()).APIKey != "example-fallback-key" {
+		t.Fatal("expected SERVICES_RESEND_KEY to supply the key")
+	}
+
 	withoutKey := laraveltest.New(t, testOptions(New()))
 	ctx := withoutKey.Context()
 	for _, resolve := range []func() error{

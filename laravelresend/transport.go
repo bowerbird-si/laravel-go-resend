@@ -2,12 +2,14 @@ package laravelresend
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"maps"
 	"mime"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	resend "github.com/bowerbird-si/laravel-go-resend"
 	"go.laravel.com/mail"
@@ -55,17 +57,23 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	if err != nil {
 		return rejectEmail(err)
 	}
-	var status int
+	statusCode := sent.Raw.String("statusCode")
 	if number, ok := sent.Raw.Number("statusCode"); ok {
-		code, _ := number.Int64()
-		if code >= 400 && code <= 599 {
-			status = int(code)
-		}
+		statusCode = number.String()
 	}
-	if responseError := sent.Raw["error"]; status != 0 || sent.ID == "" || (responseError != nil && responseError != "") {
+	status, _ := strconv.Atoi(statusCode)
+	if status < 400 || status > 599 {
+		status = 0
+	}
+	if responseError := sent.Raw["error"]; status != 0 || strings.TrimSpace(sent.ID) == "" ||
+		strings.ContainsFunc(sent.ID, unicode.IsControl) || (responseError != nil && responseError != "") {
+		reason := sent.Raw.String("message")
+		if reason == "" {
+			reason = "Unknown error"
+		}
 		return &mail.RejectedError{
 			Provider: "Resend", Status: status,
-			Err: reasonWithCause{reason: "Unknown error", cause: resend.ErrAPI},
+			Err: reasonWithCause{reason: reason, cause: resend.ErrAPI},
 		}
 	}
 	headers := make(map[string]string, len(email.Headers)+1)
@@ -129,21 +137,25 @@ func emailRequest(ctx context.Context, email *mail.Email) (resend.SendEmailReque
 		ReplyTo: formatAddresses(email.ReplyTo), Subject: email.Subject,
 		HTML: email.HTML, Text: email.Text,
 	}
-	var hasKey bool
+	seen := make(map[string]bool, len(email.Headers))
 	for name, value := range email.Headers {
-		switch strings.ToLower(name) {
-		case "resend-idempotency-key":
-			if hasKey && options.IdempotencyKey != value {
-				return request, options, errors.New("conflicting Resend-Idempotency-Key headers")
-			}
-			options.IdempotencyKey, hasKey = value, true
-		case "from", "to", "cc", "bcc", "subject", "content-type", "sender", "reply-to":
-		default:
-			if request.Headers == nil {
-				request.Headers = make(map[string]string)
-			}
-			request.Headers[name] = value
+		folded := strings.ToLower(name)
+		switch folded {
+		case "from", "to", "cc", "bcc", "subject", "content-type", "sender", "reply-to", "x-resend-email-id":
+			continue
 		}
+		if seen[folded] {
+			return request, options, resend.ErrHeaderInjection
+		}
+		seen[folded] = true
+		if folded == "resend-idempotency-key" {
+			options.IdempotencyKey = value
+			continue
+		}
+		if request.Headers == nil {
+			request.Headers = make(map[string]string)
+		}
+		request.Headers[name] = value
 	}
 	for _, name := range slices.Sorted(maps.Keys(email.Tags)) {
 		request.Tags = append(request.Tags, resend.Tag{Name: name, Value: email.Tags[name]})
@@ -193,9 +205,12 @@ func emailAttachments(ctx context.Context, attachments []mail.Attachment) ([]res
 			remaining -= size
 			mediaType, _, _ := mime.ParseMediaType(item.ContentType)
 			if mediaType == "text/calendar" {
+				if !utf8.Valid(data) {
+					return nil, resend.ErrInvalidAttachment
+				}
 				item.Content = string(data)
 			} else {
-				item.Content = base64.StdEncoding.EncodeToString(data)
+				item.ContentBytes = data
 			}
 		}
 		result = append(result, item)

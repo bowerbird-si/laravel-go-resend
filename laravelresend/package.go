@@ -38,7 +38,8 @@ func New(configure ...func(*Config)) *Package {
 var registered sync.Map
 
 // Register installs per-application services, the resend mailer, and the optional
-// bare webhook route. PHP equivalent: ResendServiceProvider::register and ::boot.
+// bare webhook route. Call Register sequentially during application setup.
+// PHP equivalent: ResendServiceProvider::register and ::boot.
 func (p *Package) Register(app *laravel.Registrar) error {
 	key := weak.Make(app)
 	if _, ok := registered.Load(key); ok {

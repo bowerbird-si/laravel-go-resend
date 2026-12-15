@@ -6,6 +6,7 @@ import (
 )
 
 func FuzzParseWebhookPayload(f *testing.F) {
+	f.Add([]byte(`{"type":"email.bounced","type":"email.delivered"}`))
 	f.Fuzz(func(t *testing.T, body []byte) {
 		eventType, payload, err := parseWebhookPayload(body)
 		if err != nil {
@@ -21,4 +22,20 @@ func FuzzParseWebhookPayload(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestWebhookPayloadRejectsDuplicateType(t *testing.T) {
+	for _, body := range []string{
+		`{"type":"email.bounced","type":"email.delivered"}`,
+		`{"type":"email.bounced","ty\u0070e":"email.delivered"}`,
+		`{"type":"email.delivered","type":"email.delivered"}`,
+		`{"type":"email.delivered","Type":"email.bounced"}`,
+	} {
+		if _, _, err := parseWebhookPayload([]byte(body)); err == nil {
+			t.Errorf("accepted duplicate type in %s", body)
+		}
+	}
+	if _, _, err := parseWebhookPayload([]byte(`{"type":"email.delivered","data":{"type":"nested"}}`)); err != nil {
+		t.Fatalf("nested type rejected: %v", err)
+	}
 }

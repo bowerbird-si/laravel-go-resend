@@ -39,6 +39,7 @@ func WithWebhookTolerance(tolerance time.Duration) WebhookOption {
 }
 
 // WithWebhookClock supplies the current time, for example a fixed clock in tests.
+// No PHP equivalent.
 func WithWebhookClock(clock func() time.Time) WebhookOption {
 	return func(v *WebhookVerifier) error {
 		if clock == nil {

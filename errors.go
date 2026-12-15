@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
+	"net/http"
 	"strconv"
 	"strings"
 )
@@ -90,6 +92,7 @@ type UnserializableResponseError struct {
 	// ContentType is the sanitized HTTP Content-Type.
 	ContentType string
 	// BodySnippet is a sanitized prefix of the body, capped at 200 bytes.
+	// Credential-bearing endpoints omit this field.
 	BodySnippet string
 
 	reason string
@@ -97,7 +100,11 @@ type UnserializableResponseError struct {
 
 // Error formats the response failure. PHP equivalent: UnserializableResponse::getMessage.
 func (e *UnserializableResponseError) Error() string {
-	return fmt.Sprintf("%s (HTTP %d, content type %q): %s: %q", ErrUnserializableResponse, e.StatusCode, e.ContentType, e.reason, e.BodySnippet)
+	message := fmt.Sprintf("%s (HTTP %d, content type %q): %s", ErrUnserializableResponse, e.StatusCode, e.ContentType, e.reason)
+	if e.BodySnippet != "" {
+		message += fmt.Sprintf(": %q", e.BodySnippet)
+	}
+	return message
 }
 
 // Unwrap allows errors.Is to match ErrUnserializableResponse.
@@ -119,7 +126,11 @@ func (e *WebhookVerificationError) Unwrap() []error {
 	return []error{ErrWebhookVerification, e.Reason}
 }
 
-func responseError(status int, contentType string, body []byte, reason, key string) error {
+func responseError(status int, contentType string, body []byte, reason, key string, omitBody bool) error {
+	if omitBody {
+		// Header values and decoder errors can also contain response credentials.
+		return &UnserializableResponseError{StatusCode: status, reason: "response body omitted for credential-bearing endpoint"}
+	}
 	snippet := scrub(string(body), key)
 	return &UnserializableResponseError{
 		StatusCode: status, ContentType: scrub(contentType, key),
@@ -127,34 +138,26 @@ func responseError(status int, contentType string, body []byte, reason, key stri
 	}
 }
 
-// Source: resend/resend-php v1.20.0, HttpTransporter.php (MIT).
-var resendErrorNames = map[string]bool{
-	"application_error": true, "concurrent_idempotent_requests": true,
-	"daily_quota_exceeded": true, "internal_server_error": true,
-	"invalid_access": true, "invalid_api_key": true, "invalid_attachment": true,
-	"invalid_from_address": true, "invalid_idempotency_key": true, "invalid_idempotent_request": true,
-	"invalid_parameter": true, "invalid_region": true, "method_not_allowed": true,
-	"missing_api_key": true, "missing_required_field": true, "monthly_quota_exceeded": true,
-	"not_found": true, "rate_limit_exceeded": true, "restricted_api_key": true,
-	"security_error": true, "validation_error": true,
-}
-
-func parseErrorResponse(status int, contentType string, body []byte, key string) error {
+func parseResponse(status int, contentType string, body []byte, key string, omitBody bool) error {
+	unreadable := func(reason string) error {
+		return responseError(status, contentType, body, reason, key, omitBody)
+	}
+	mediaType, _, _ := mime.ParseMediaType(contentType)
 	switch {
-	case !strings.Contains(contentType, "application/json"):
-		return responseError(status, contentType, body, "unexpected content type", key)
+	case mediaType != "application/json" && !(strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json")):
+		return unreadable("unexpected content type")
 	case len(bytes.TrimSpace(body)) == 0:
-		return responseError(status, contentType, body, "empty body", key)
+		return unreadable("empty body")
 	case !json.Valid(body):
-		return responseError(status, contentType, body, "invalid JSON", key)
-	case status < 400:
+		return unreadable("invalid JSON")
+	case status < 200 || (status >= 300 && status < 400):
+		return unreadable("unexpected HTTP status")
+	case status < 300:
 		return nil
 	}
 
 	var top Resource
-	if err := decodeJSON(body, &top); err != nil {
-		return responseError(status, contentType, body, "expected a JSON object", key)
-	}
+	_ = decodeJSON(body, &top) // Non-object JSON has no structured error details.
 	details := top
 	if value := top["error"]; value != nil {
 		switch value := value.(type) {
@@ -162,27 +165,34 @@ func parseErrorResponse(status int, contentType string, body []byte, key string)
 			details = Resource(value)
 		case string:
 			details = Resource{"message": value}
-		default:
-			message, _ := json.Marshal(value)
-			details = Resource{"message": string(message)}
 		}
-	} else if !resendErrorNames[top.String("name")] {
-		return nil
 	}
 
 	name := details.String("type")
 	if name == "" {
 		name = details.String("name")
 	}
-	code := status
+	if name == "" {
+		name = top.String("name")
+	}
+	if name == "" {
+		name = http.StatusText(status)
+	}
+	message := details.String("message")
+	if message == "" {
+		message = top.String("message")
+	}
+	code := providerStatusCode(details, providerStatusCode(top, status))
+	return &APIError{StatusCode: code, HTTPStatus: status, Name: scrub(name, key), Message: scrub(message, key)}
+}
+
+func providerStatusCode(details Resource, fallback int) int {
 	for _, field := range []string{"code", "statusCode"} {
-		value := fmt.Sprint(details[field])
-		if number, err := strconv.Atoi(value); err == nil {
-			code = number
-			break
+		if code, err := strconv.Atoi(fmt.Sprint(details[field])); err == nil && code > 0 {
+			return code
 		}
 	}
-	return &APIError{StatusCode: code, HTTPStatus: status, Name: scrub(name, key), Message: scrub(details.String("message"), key)}
+	return fallback
 }
 
 func scrub(message, key string) string {

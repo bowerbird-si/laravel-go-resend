@@ -23,7 +23,7 @@ Before serializing outbound email or batch requests, the core client enforces:
 
 - **Header injection protection:** CR (`\r`), LF (`\n`), and NUL (`\x00`) bytes are rejected with `resend.ErrHeaderInjection` across `From`, `To`, `CC`, `BCC`, `ReplyTo`, `Subject`, `ScheduledAt`, `TopicID`, custom `Headers`, `Tags`, `IdempotencyKey`, and `BatchValidation`. Custom header names must be valid RFC 7230 tokens.
 - **Attachment validation:** filenames must be non-empty and free of CR/LF/NUL, `/`, `\`, and `..`. `ContentType` is validated with `mime.ParseMediaType`. `ContentID` forbids control characters, whitespace, `<`, and `>`. Remote `Path` values must be `https://` URLs with no embedded userinfo.
-- **Size caps:** the core client caps combined raw and wire attachment bytes at `resend.DefaultMaxAttachmentBytes` (40 MiB, configurable) and response bodies at `resend.DefaultMaxResponseBytes` (10 MiB, configurable). The Laravel transport enforces `mail.AttachmentLimit` (25 MiB) across all attachments on one email.
+- **Size caps:** the core client caps decoded attachment content, attachment JSON, and complete multipart bodies at `resend.DefaultMaxAttachmentBytes` (40 MiB, configurable) and response bodies at `resend.DefaultMaxResponseBytes` (10 MiB, configurable). The Laravel transport enforces `mail.AttachmentLimit` (25 MiB) across all attachments on one email.
 - **Path traversal protection:** resource IDs reject empty values, `/`, `\`, `?`, `#`, `%`, `..`, and control characters (`resend.ErrInvalidArgument`).
 
 ## Webhook authentication and DoS limits

@@ -37,7 +37,7 @@ To inspect the validated application configuration from a handler or listener, c
 
 ## Lazy API key resolution
 
-An application can boot without `RESEND_API_KEY` (for example, a webhook-only worker or a test suite). Calling `laravelresend.Client(ctx)`, `laravelresend.MustClient(ctx)`, or `Transport.Send` without a configured key returns `laravelresend.ErrAPIKeyMissing`.
+An application can boot without `RESEND_API_KEY` (for example, a webhook-only worker or a test suite). Without a configured key, `laravelresend.Client(ctx)` and `Transport.Send` return `laravelresend.ErrAPIKeyMissing`. `laravelresend.MustClient(ctx)` panics with that error.
 
 ## Core client options
 
@@ -49,4 +49,4 @@ When using the root `resend` package directly, pass `resend.Option` values to `r
 | `resend.WithHTTPClient(hc)` | 30s timeout client | Clones `hc` and enforces the no-redirect policy |
 | `resend.WithUserAgent(ua)` | `laravel-go-resend/<Version>` | Sets the `User-Agent` header; rejects CR/LF/NUL |
 | `resend.WithMaxResponseBytes(n)` | `10 MiB` | Bounds response body reads; oversized responses return `resend.ErrResponseTooLarge` |
-| `resend.WithMaxAttachmentBytes(n)` | `40 MiB` | Bounds combined raw and wire attachment bytes per send or batch |
+| `resend.WithMaxAttachmentBytes(n)` | `40 MiB` | Bounds decoded attachment content and attachment JSON per send or batch, and complete multipart bodies |

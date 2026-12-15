@@ -63,14 +63,16 @@ Follows [resend/resend-laravel](https://github.com/resend/resend-laravel) 1.7.0 
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 44 | 43 | 1 | 0 | 234 | 2026-12-15 |
+| full | 44 | 42 | 2 | 0 | 234 | 2026-12-15 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-resend/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
 
 ## Differences from PHP
 
-The Go client refuses redirects and sets limits on response bodies and attachment content. It validates resource paths, email headers, attachment metadata, and webhook headers before use.
+The Go client returns an error for every non-2xx HTTP response, including JSON errors with unfamiliar names. It refuses redirects, omits unreadable response bodies from credential endpoints, and bounds response bodies, attachment content and attachment JSON, and multipart uploads. It validates resource paths, email headers, attachment metadata, and webhook headers before use.
+
+Typed email requests omit empty optional fields using `omitempty`. The default User-Agent is `laravel-go-resend/<Version>`. Query parameters are normalized and encoded with Go's `url.Values`, so their order and escaping can differ from PHP.
 
 Laravel for Go applications configure Resend with a typed Go `Config` and `RESEND_*` environment variables. PHP's `vendor:publish --tag=resend-config` command has no Go equivalent. The webhook route requires a signing secret by default. Local tests can explicitly enable `AllowUnverifiedWebhooks` when no signing secret is set.
 
@@ -87,7 +89,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-resend/blob/main/docs
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-40 tests · 234 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
+50 tests · 234 PHP fixtures · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

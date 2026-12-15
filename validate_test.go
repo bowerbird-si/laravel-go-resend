@@ -102,7 +102,7 @@ func TestAttachments(t *testing.T) {
 }
 
 func TestEmailPayloadAndBatchBudget(t *testing.T) {
-	bodies := make(chan string, 5)
+	bodies := make(chan string, 6)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
 		bodies <- string(data)
@@ -116,7 +116,7 @@ func TestEmailPayloadAndBatchBudget(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer server.Close()
-	c, err := New("example-key", WithBaseURL(server.URL), WithMaxAttachmentBytes(8))
+	c, err := New("example-key", WithBaseURL(server.URL), WithMaxAttachmentBytes(50))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,8 +141,14 @@ func TestEmailPayloadAndBatchBudget(t *testing.T) {
 	if _, err := c.Batch.Send(ctx, nil, BatchOptions{IdempotencyKey: "example-retry", BatchValidation: "permissive"}); err != nil {
 		t.Fatal(err)
 	}
-	if body := <-bodies; body != "[]" {
-		t.Fatalf("empty batch should be an array, got %s", body)
+	if body := <-bodies; body != "{}" {
+		t.Fatalf("empty batch should be an object, got %s", body)
+	}
+	if _, err := c.Contacts.Topics.Update(ctx, "ct_1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if body := <-bodies; body != "{}" {
+		t.Fatalf("empty contact topics update should be an object, got %s", body)
 	}
 	if _, err := c.Emails.Cancel(ctx, "example"); err != nil {
 		t.Fatal(err)
@@ -220,5 +226,57 @@ func TestMultipartUploadLimit(t *testing.T) {
 	}
 	if _, err := c.Contacts.Imports.Create(t.Context(), Resource{"file": strings.NewReader("email\nsample@example.test")}); !errors.Is(err, ErrAttachmentTooLarge) {
 		t.Fatalf("upload limit: %v", err)
+	}
+	for _, tc := range []struct {
+		fields Resource
+		limit  int64
+	}{
+		{Resource{}, 16},
+		{Resource{"field": "x"}, 100},
+		{Resource{strings.Repeat("n", 120): "x"}, 100},
+		{Resource{"file": UploadFile{Filename: strings.Repeat("n", 120), Reader: strings.NewReader("")}}, 100},
+		{Resource{"file": strings.NewReader(strings.Repeat("x", 512))}, 256},
+	} {
+		c, err := New("example-key", WithBaseURL(server.URL), WithMaxAttachmentBytes(tc.limit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Contacts.Imports.Create(t.Context(), tc.fields); !errors.Is(err, ErrAttachmentTooLarge) {
+			t.Errorf("multipart limit of %d bytes: %v", tc.limit, err)
+		}
+	}
+
+}
+
+func TestAttachmentWireBudget(t *testing.T) {
+	const limit = 128
+	for _, tc := range []struct {
+		name  string
+		input SendEmailRequest
+	}{
+		{"untyped content", SendEmailRequest{Extra: Resource{"attachments": []Resource{
+			{"filename": "example", "content": strings.Repeat("AAAA", limit)},
+		}}}},
+		{"untyped extra fields", SendEmailRequest{Extra: Resource{"attachments": []any{
+			map[string]any{"filename": "example", "future": strings.Repeat("a", limit)},
+		}}}},
+		{"calendar escapes", SendEmailRequest{Attachments: []Attachment{
+			{Filename: "invite.ics", ContentType: "text/calendar", Content: strings.Repeat("<", 32)},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			budget := attachmentBudget{raw: limit, wire: limit}
+			if _, err := prepareEmail(tc.input, &budget, "example-key"); !errors.Is(err, ErrAttachmentTooLarge) {
+				t.Fatalf("attachment wire budget: %v", err)
+			}
+		})
+	}
+}
+
+func TestBase64PaddingMustBeTerminal(t *testing.T) {
+	content := strings.Repeat("YWFh", 255) + "YQ==" + "YWFh"
+	budget := attachmentBudget{raw: 2048, wire: 2048}
+	if _, err := prepareAttachment(Attachment{Filename: "example", Content: content}, &budget); !errors.Is(err, ErrInvalidAttachment) {
+		t.Fatalf("internal base64 padding: %v", err)
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,7 +125,8 @@ func TestCookbookRecipes(t *testing.T) {
 		}))
 		defer api.Close()
 
-		seen := map[string]bool{}
+		var seen sync.Map
+		var delivered atomic.Int32
 		app := laraveltest.New(t, laravel.Options{
 			Packages: []laravel.Package{
 				laravelresend.New(func(cfg *laravelresend.Config) {
@@ -135,7 +138,10 @@ func TestCookbookRecipes(t *testing.T) {
 			},
 			Listeners: []laravel.Listener{
 				laravel.Listen(func(ctx context.Context, ev laravelresend.EmailDelivered) error {
-					seen[ev.Headers.SvixID] = true
+					if _, duplicate := seen.LoadOrStore(ev.Headers.SvixID, struct{}{}); duplicate {
+						return nil
+					}
+					delivered.Add(1)
 					return nil
 				}),
 			},
@@ -160,15 +166,21 @@ func TestCookbookRecipes(t *testing.T) {
 			t.Fatalf("Sign: %v", err)
 		}
 
-		req := httptest.NewRequest(http.MethodPost, "/resend/webhook", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Svix-Id", "msg_01")
-		req.Header.Set("Svix-Timestamp", "1750000000")
-		req.Header.Set("Svix-Signature", sig)
-		app.Do(req).AssertStatus(http.StatusOK)
+		var requests sync.WaitGroup
+		for range 16 {
+			requests.Go(func() {
+				req := httptest.NewRequest(http.MethodPost, "/resend/webhook", strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Svix-Id", "msg_01")
+				req.Header.Set("Svix-Timestamp", "1750000000")
+				req.Header.Set("Svix-Signature", sig)
+				app.Do(req).AssertStatus(http.StatusOK)
+			})
+		}
+		requests.Wait()
 
-		if !seen["msg_01"] {
-			t.Fatal("expected EmailDelivered listener to record msg_01")
+		if got := delivered.Load(); got != 1 {
+			t.Errorf("processed %d deliveries of msg_01, want 1", got)
 		}
 	})
 }

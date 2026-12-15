@@ -440,43 +440,22 @@ func TestConformanceClientRequests(t *testing.T) {
 				if err := dec.Decode(&gotJSON); err != nil {
 					t.Fatalf("decode got JSON body %q: %v", string(gotBody), err)
 				}
-				// Note: PHP encodes empty array [] as {} on the wire, whereas fixture json_decode may represent empty object as [].
-				wantNorm := normalizeFixtureBody(want.Body)
-				gotNorm := normalizeFixtureBody(gotJSON)
-				if !reflect.DeepEqual(gotNorm, wantNorm) {
-					t.Errorf("body = %#v, want %#v", gotNorm, wantNorm)
+				// PHP's associative fixture decoder represents a top-level empty object as [].
+				wantBody := want.Body
+				if list, ok := wantBody.([]any); ok && len(list) == 0 {
+					wantBody = map[string]any{}
+				}
+				if fields, ok := wantBody.(map[string]any); ok && tc.Service == "emails" {
+					// The typed email request represents reply_to as a list.
+					if replyTo, ok := fields["reply_to"].(string); ok {
+						fields["reply_to"] = []any{replyTo}
+					}
+				}
+				if !reflect.DeepEqual(gotJSON, wantBody) {
+					t.Errorf("body = %#v, want %#v", gotJSON, wantBody)
 				}
 			}
 		})
-	}
-}
-
-func normalizeFixtureBody(v any) any {
-	switch x := v.(type) {
-	case []any:
-		if len(x) == 0 {
-			return map[string]any{}
-		}
-		out := make([]any, len(x))
-		for i, item := range x {
-			out[i] = normalizeFixtureBody(item)
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, val := range x {
-			// Normalize single-string reply_to to single-element array for typed SendEmailRequest comparison.
-			if k == "reply_to" {
-				if s, ok := val.(string); ok {
-					out[k] = []any{s}
-					continue
-				}
-			}
-			out[k] = normalizeFixtureBody(val)
-		}
-		return out
-	default:
-		return v
 	}
 }
 
