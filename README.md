@@ -1,7 +1,7 @@
 # laravel-go-resend
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-resend/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-resend/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://github.com/bowerbird-si/laravel-go-resend/blob/main/docs/index.md) [![PHP parity: partial](https://img.shields.io/badge/parity-partial%20%C2%B7%20234%20fixtures-yellow?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-resend/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-resend/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://github.com/bowerbird-si/laravel-go-resend/blob/main/docs/index.md) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20234%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
 Go port of [`resend/resend-laravel`](https://github.com/resend/resend-laravel): a Resend API client and webhook verifier based on [`resend/resend-php`](https://github.com/resend/resend-php) v1.20.0. Community package, not affiliated with Laravel.
@@ -63,7 +63,7 @@ Follows [resend/resend-laravel](https://github.com/resend/resend-laravel) 1.7.0 
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| partial | 44 | 34 | 0 | 10 | 234 | 2026-12-15 |
+| full | 44 | 43 | 1 | 0 | 234 | 2026-12-15 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-resend/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
@@ -71,6 +71,8 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 ## Differences from PHP
 
 The Go client refuses redirects and sets limits on response bodies and attachment content. It validates resource paths, email headers, attachment metadata, and webhook headers before use.
+
+Laravel for Go applications configure Resend with a typed Go `Config` and `RESEND_*` environment variables. PHP's `vendor:publish --tag=resend-config` command has no Go equivalent. The webhook route requires a signing secret by default. Local tests can explicitly enable `AllowUnverifiedWebhooks` when no signing secret is set.
 
 ## Installation and configuration
 
@@ -81,11 +83,11 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-resend/blob/main/docs
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-resend` | none | — | — | 1.27 |
+| `github.com/bowerbird-si/laravel-go-resend` | `go.laravel.com` v0.3.0 | v0.3.0 | v0.3.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-22 tests · 234 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
+39 tests · 234 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

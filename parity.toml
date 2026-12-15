@@ -17,7 +17,7 @@ source = "github.com/bowerbird-si/laravel-rust-resend@a3ec9c69e9fd36c0b0d4db9eeb
 path = "testdata/conformance"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-15
 
 [[ability]]
@@ -509,59 +509,159 @@ tests = [
 [[ability]]
 id = "config.api_key"
 upstream = "config('resend.api_key') / RESEND_API_KEY with services.resend.key fallback and ApiKeyIsMissing error"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelresend/conformance_test.go::TestConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-api-key",
+  "laravelresend/package_test.go::TestAPIKeyFallbackAndMissing",
+]
 
 [[ability]]
 id = "config.routes_and_path"
 upstream = "config('resend.routes', 'resend.domain', 'resend.path', 'resend.middleware')"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelresend/conformance_test.go::TestConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-routes",
+  "testdata/conformance/config-defaults.json#config-default-domain",
+  "testdata/conformance/config-defaults.json#config-default-path",
+  "testdata/conformance/config-defaults.json#config-default-middleware",
+  "laravelresend/package_test.go::TestWebhookRouteConfiguration",
+]
 
 [[ability]]
 id = "config.webhook"
 upstream = "config('resend.webhook.secret') / RESEND_WEBHOOK_SECRET and config('resend.webhook.tolerance') (default 300)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelresend/conformance_test.go::TestConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-webhook-secret",
+  "testdata/conformance/config-defaults.json#config-default-webhook-tolerance",
+  "laravelresend/package_test.go::TestConfigValidation",
+  "laravelresend/package_test.go::TestSignedWebhookDispatchesListener",
+]
 
 [[ability]]
 id = "provider.register_and_boot"
 upstream = "ResendServiceProvider registers client singleton, extends mail with 'resend', and mounts webhook route"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelresend/package_test.go::TestPackageMailAndFacade",
+  "laravelresend/package_test.go::TestAPIKeyFallbackAndMissing",
+  "laravelresend/package_test.go::TestSignedWebhookDispatchesListener",
+  "testdata/conformance/laravel-adapter.json#transport-basic-email",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-sent",
+]
 
 [[ability]]
 id = "provider.publish_config"
 upstream = "ResendServiceProvider publishes config/resend.php via vendor:publish --tag=resend-config"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Laravel for Go applications configure this package with a typed Go Config and RESEND_* environment variables. There is no PHP config file to publish."
 
 [[ability]]
 id = "facade.resend"
 upstream = "Resend\\Laravel\\Facades\\Resend facade accessor for the bound Resend client"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelresend/package_test.go::TestPackageMailAndFacade",
+  "laravelresend/package_test.go::TestAPIKeyFallbackAndMissing",
+]
 
 [[ability]]
 id = "mail.transport"
 upstream = "ResendTransportFactory sends emails with headers, tags, idempotency key, attachments, inline CID, and error propagation"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelresend/conformance_test.go::TestConformanceTransport",
+  "testdata/conformance/laravel-adapter.json#transport-basic-email",
+  "testdata/conformance/laravel-adapter.json#transport-cc-bcc-reply-to",
+  "testdata/conformance/laravel-adapter.json#transport-custom-headers-tags-idempotency",
+  "testdata/conformance/laravel-adapter.json#transport-attachments-binary-and-calendar",
+  "testdata/conformance/laravel-adapter.json#transport-inline-attachment-cid",
+  "testdata/conformance/laravel-adapter.json#transport-api-error-throws",
+  "laravelresend/package_test.go::TestPackageMailAndFacade",
+  "laravelresend/transport_test.go::TestTransportRemoteAttachmentsAndBypassedHeaders",
+]
 
 [[ability]]
 id = "webhook.middleware"
 upstream = "VerifyWebhookSignature middleware verifies Svix headers and aborts 403 on failure"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelresend/conformance_test.go::TestConformanceWebhookMiddleware",
+  "testdata/conformance/laravel-adapter.json#webhook-middleware-valid-signature",
+  "testdata/conformance/laravel-adapter.json#webhook-middleware-invalid-signature",
+  "testdata/conformance/laravel-adapter.json#webhook-middleware-stale-timestamp",
+  "laravelresend/package_test.go::TestWebhookBodyAndHeaderGuards",
+]
 
 [[ability]]
 id = "webhook.controller"
 upstream = "WebhookController::handleWebhook validates JSON payload (400), dispatches typed events (200), forwards svix-* headers, and ignores unknown event types"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelresend/conformance_test.go::TestConformanceWebhookController",
+  "testdata/conformance/laravel-adapter.json#webhook-controller-no-svix-headers",
+  "testdata/conformance/laravel-adapter.json#webhook-controller-unknown-event",
+  "testdata/conformance/laravel-adapter.json#webhook-controller-invalid-json",
+  "testdata/conformance/laravel-adapter.json#webhook-controller-missing-type",
+  "laravelresend/package_test.go::TestSignedWebhookDispatchesListener",
+  "laravelresend/package_test.go::TestWebhookRouteConfiguration",
+]
 
 [[ability]]
 id = "webhook.events"
 upstream = "All 37 Resend\\Laravel\\Events\\* webhook event classes with payload and Svix headers"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelresend/conformance_test.go::TestConformanceWebhookController",
+  "testdata/conformance/laravel-adapter.json#webhook-event-contact-created",
+  "testdata/conformance/laravel-adapter.json#webhook-event-contact-deleted",
+  "testdata/conformance/laravel-adapter.json#webhook-event-contact-topics-updated",
+  "testdata/conformance/laravel-adapter.json#webhook-event-contact-updated",
+  "testdata/conformance/laravel-adapter.json#webhook-event-domain-created",
+  "testdata/conformance/laravel-adapter.json#webhook-event-domain-deleted",
+  "testdata/conformance/laravel-adapter.json#webhook-event-domain-updated",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-bounced",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-clicked",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-complained",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-delivered",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-delivery-delayed",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-failed",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-opened",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-received",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-scheduled",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-sent",
+  "testdata/conformance/laravel-adapter.json#webhook-event-email-suppressed",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-created",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-deleted",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-draft-created",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-draft-deleted",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-draft-sent",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-draft-updated",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-email-received",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-email-sent",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-thread-assigned",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-thread-created",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-thread-folder-updated",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-thread-labels-updated",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-thread-unassigned",
+  "testdata/conformance/laravel-adapter.json#webhook-event-inbox-updated",
+  "testdata/conformance/laravel-adapter.json#webhook-event-suppression-added",
+  "testdata/conformance/laravel-adapter.json#webhook-event-suppression-removed",
+  "testdata/conformance/laravel-adapter.json#webhook-event-topic-created",
+  "testdata/conformance/laravel-adapter.json#webhook-event-topic-deleted",
+  "testdata/conformance/laravel-adapter.json#webhook-event-topic-updated",
+  "laravelresend/package_test.go::TestSignedWebhookDispatchesListener",
+]

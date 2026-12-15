@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"type\":\"email.sent\",\"data\":{\"id\":9007199254740993}}")
