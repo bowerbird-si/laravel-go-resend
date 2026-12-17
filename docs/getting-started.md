@@ -6,7 +6,7 @@ Install `laravel-go-resend`, send an email with the stdlib-only core client, and
 
 - Go 1.27 or newer
 - A Resend API key (`RESEND_API_KEY`) for live delivery, or a local `httptest.Server` for offline tests
-- For the Laravel adapter: `go.laravel.com` v0.3.0
+- For the Laravel adapter: `go.laravel.com` v0.4.0
 
 ## Install
 
